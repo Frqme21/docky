@@ -29,7 +29,8 @@ private val DefaultGradient = listOf(0xFF101010.toInt(), 0xFF303030.toInt())
 fun WallpaperLayer(
     hazeState: HazeState,
     wallpaper: WallpaperItem?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    dim: Float = 0f
 ) {
     var bitmap by remember(wallpaper?.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(wallpaper?.id) {
@@ -55,6 +56,14 @@ fun WallpaperLayer(
                 modifier = Modifier
                     .matchParentSize()
                     .background(Brush.linearGradient(gradient.map { Color(it) }))
+            )
+        }
+
+        if (dim > 0f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color.Black.copy(alpha = dim.coerceIn(0f, 1f)))
             )
         }
     }

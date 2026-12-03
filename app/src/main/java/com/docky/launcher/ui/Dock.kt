@@ -2,6 +2,7 @@ package com.docky.launcher.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.docky.launcher.data.AppInfo
+import com.docky.launcher.data.LauncherSettingsController
 import com.docky.launcher.data.WallpaperController
 import com.docky.launcher.data.launchApp
 import dev.chrisbanes.haze.HazeState
@@ -90,6 +92,9 @@ private sealed interface DockEntry {
         val colors: List<Color>
     ) : DockEntry
 }
+
+/** Which panel the dock morphs into. */
+private enum class Panel { Drawer, Wallpapers, Settings }
 
 private val DemoDockApps = listOf(
     DockEntry.Demo(
@@ -125,6 +130,7 @@ fun Dock(
     dockApps: List<AppInfo>,
     allApps: List<AppInfo>,
     wallpaperController: WallpaperController,
+    settings: LauncherSettingsController,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -133,19 +139,30 @@ fun Dock(
     val dark = isSystemInDarkTheme()
 
     var drawerOpen by remember { mutableStateOf(false) }
-    // true when the expanded panel should show the wallpaper manager instead
-    // of the app drawer.
-    var wallpaperMode by remember { mutableStateOf(false) }
+    // Which panel the expanded dock turns into.
+    var panel by remember { mutableStateOf(Panel.Drawer) }
+    // Set by the dock gesture, applied a frame later so the finishing pointer
+    // events of the swipe can't land on the panel that's opening.
+    var pendingPanel by remember { mutableStateOf<Panel?>(null) }
     var query by remember { mutableStateOf("") }
 
     // Staged morph animation. The app drawer (swipe up) uses the classic
-    // "rise to the middle, then expand" motion. The wallpaper manager (swipe
-    // left) additionally does the side swap: the icon dock slides out left, a
-    // fresh empty dock slides in from the right, pauses, then expands.
-    val swap = remember { Animatable(0f) }      // 0 = icon dock, 1 = empty dock (wallpapers only)
+    // "rise to the middle, then expand" motion. The side panels (swipe left =
+    // wallpapers, swipe right = settings) do the swap: the icon dock slides out
+    // left, a fresh empty dock slides in from the right, pauses, then expands.
+    val swap = remember { Animatable(0f) }      // 0 = icon dock, 1 = empty dock (side panels only)
     val lift = remember { Animatable(0f) }      // rises from the dock slot to the middle (drawer only)
     val hExpand = remember { Animatable(0f) }   // horizontal expansion (unrounds corners)
     val vExpand = remember { Animatable(0f) }   // vertical expansion to full screen
+
+    // Speed multiplier from settings: spring stiffness scales with speed², so
+    // 2x feels twice as quick, 0.5x twice as slow.
+    val speed = settings.animationSpeed.coerceIn(0.4f, 2.5f)
+    val stiffnessScale = speed * speed
+    fun springAt(dampingRatio: Float, stiffness: Float): SpringSpec<Float> =
+        spring(dampingRatio = dampingRatio, stiffness = stiffness * stiffnessScale)
+    val swapBeatMillis = (140f / speed).toLong()
+    val liftBeatMillis = (120f / speed).toLong()
 
     // Grid scroll state, used to only allow pull-to-close when at the top.
     val gridState = rememberLazyGridState()
@@ -209,81 +226,64 @@ fun Dock(
         }
     }
 
-    LaunchedEffect(drawerOpen, wallpaperMode) {
-        val wallpapers = wallpaperMode
+    LaunchedEffect(pendingPanel) {
+        val next = pendingPanel ?: return@LaunchedEffect
+        pendingPanel = null
+        panel = next
+        drawerOpen = true
+    }
+
+    LaunchedEffect(drawerOpen, panel) {
+        val sidePanel = panel != Panel.Drawer
         if (drawerOpen) {
-            if (wallpapers) {
-                // Wallpaper manager: old dock exits left, fresh empty dock
-                // enters from the right, then a tiny beat once it has landed.
+            if (sidePanel) {
+                // Side panels: old dock exits left, fresh empty dock enters
+                // from the right, then a tiny beat once it has landed.
                 if (lift.value != 0f) lift.snapTo(0f)
                 swap.animateTo(
                     targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.90f,
-                        stiffness = 420f
-                    )
+                    animationSpec = springAt(dampingRatio = 0.90f, stiffness = 420f)
                 )
-                delay(140)
+                delay(swapBeatMillis)
             } else {
                 // App drawer: no side swap, just rise to the middle.
                 if (swap.value != 0f) swap.snapTo(0f)
                 lift.animateTo(
                     targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = 0.90f,
-                        stiffness = 900f
-                    )
+                    animationSpec = springAt(dampingRatio = 0.90f, stiffness = 900f)
                 )
-                delay(120)
+                delay(liftBeatMillis)
             }
             // Unround the corners and expand horizontally to the edges.
             hExpand.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = 340f
-                )
+                animationSpec = springAt(dampingRatio = 0.86f, stiffness = 340f)
             )
             // Then expand vertically into the full-screen panel.
             vExpand.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = 300f
-                )
+                animationSpec = springAt(dampingRatio = 0.86f, stiffness = 300f)
             )
         } else {
             // Reverse the morph back down into the dock, then swap the icons
             // back in (empty dock slides out right, icon dock comes back in).
             vExpand.animateTo(
                 targetValue = 0f,
-                animationSpec = spring(
-                    dampingRatio = 0.92f,
-                    stiffness = 550f
-                )
+                animationSpec = springAt(dampingRatio = 0.92f, stiffness = 550f)
             )
             hExpand.animateTo(
                 targetValue = 0f,
-                animationSpec = spring(
-                    dampingRatio = 0.92f,
-                    stiffness = 550f
-                )
+                animationSpec = springAt(dampingRatio = 0.92f, stiffness = 550f)
             )
-            if (wallpapers) {
+            if (sidePanel) {
                 swap.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = 0.95f,
-                        stiffness = 500f
-                    )
+                    animationSpec = springAt(dampingRatio = 0.95f, stiffness = 500f)
                 )
             } else {
                 lift.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = 0.90f,
-                        stiffness = 550f
-                    )
+                    animationSpec = springAt(dampingRatio = 0.90f, stiffness = 550f)
                 )
             }
         }
@@ -318,30 +318,35 @@ fun Dock(
         contentAlignment = Alignment.TopCenter
     ) {
         val closedWidth = minOf(maxWidth * 0.94f, 520.dp)
-        val compact = closedWidth < 380.dp
-        val closedHeight = if (compact) 66.dp else 76.dp
+        val closedHeight = settings.dockHeight.dp
+        val tileSize = (closedHeight - 24.dp)
+        val tileRadius = tileSize * (0.5f * settings.iconRoundness)
         val panelWidth = closedWidth + (maxWidth - closedWidth) * hExpandProgress
         val panelHeight = closedHeight + (maxHeight - closedHeight) * vExpandProgress
-        val closedCenterY = maxHeight - 24.dp - closedHeight / 2f
+        // The dock can be nudged up or down from its normal resting spot.
+        val closedCenterY = maxHeight - 24.dp - closedHeight / 2f - settings.dockOffset.dp
         // The drawer first rises to the middle (lift) and then expands; the
-        // wallpaper panel expands straight to the middle.
+        // side panels expand straight to the middle.
         val centerProgress = maxOf(liftProgress, vExpandProgress)
         val centerY = closedCenterY +
             (maxHeight / 2f - closedCenterY) * centerProgress
         val panelTop = centerY - panelHeight / 2f
         // Unround the corners as the panel expands.
-        val cornerRadius = 26.dp * (1f - maxOf(hExpandProgress, vExpandProgress))
+        val cornerRadius =
+            settings.dockRoundness.dp * (1f - maxOf(hExpandProgress, vExpandProgress))
         val shape = RoundedCornerShape(cornerRadius)
-        // Old dock exits to the LEFT, then the fresh empty dock comes in from
-        // the RIGHT. At the midpoint it's fully off-screen, which is where the
-        // content swaps. Closing runs this backwards: the empty dock leaves to
-        // the right and the icon dock returns from the left.
+        // The side swap mirrors depending on the gesture: swiping left (wallpapers)
+        // sends the icon dock off to the LEFT and brings the fresh empty dock in
+        // from the RIGHT; swiping right (settings) does the opposite. At the
+        // midpoint the dock is fully off-screen, which is where the content
+        // swaps. Closing runs this backwards.
+        val swapDirection = if (panel == Panel.Settings) 1f else -1f
         val swapOffset = if (swapProgress < 0.5f) {
-            -maxWidth * (swapProgress / 0.5f)
+            maxWidth * swapDirection * (swapProgress / 0.5f)
         } else {
-            maxWidth * (1f - (swapProgress - 0.5f) / 0.5f)
+            maxWidth * (-swapDirection) * (1f - (swapProgress - 0.5f) / 0.5f)
         }
-        val style = remember(dark) {
+        val style = remember(dark, settings.blurRadius) {
             HazeStyle(
                 backgroundColor = Color.Transparent,
                 tints = listOf(
@@ -349,11 +354,12 @@ fun Dock(
                         Color.White.copy(alpha = if (dark) 0.16f else 0.42f)
                     )
                 ),
-                blurRadius = 30.dp,
+                blurRadius = settings.blurRadius.dp,
                 noiseFactor = 0.02f
             )
         }
-        val blurEnabled = vExpandProgress < 0.02f || vExpandProgress > 0.95f
+        val blurEnabled = settings.blurRadius > 0f &&
+            (vExpandProgress < 0.02f || vExpandProgress > 0.95f)
         val shadowModifier = if (vExpandProgress < 0.001f && hExpandProgress < 0.001f) {
             Modifier.shadow(
                 elevation = 24.dp + 10.dp * liftProgress,
@@ -415,15 +421,16 @@ fun Dock(
                                 onDragEnd = {
                                     if (!drawerOpen) {
                                         if (abs(dx) > abs(dy)) {
-                                            // Swipe left on the dock opens the wallpaper manager.
                                             if (dx < -48f) {
-                                                wallpaperMode = true
-                                                drawerOpen = true
+                                                // Swipe left opens the wallpaper manager.
+                                                pendingPanel = Panel.Wallpapers
+                                            } else if (dx > 48f) {
+                                                // Swipe right opens the settings panel.
+                                                pendingPanel = Panel.Settings
                                             }
                                         } else if (dy < -56f) {
                                             // Swipe up opens the app drawer.
-                                            wallpaperMode = false
-                                            drawerOpen = true
+                                            pendingPanel = Panel.Drawer
                                         }
                                     }
                                 }
@@ -439,10 +446,10 @@ fun Dock(
                     if (swapProgress < 0.5f) {
                         DockRow(
                             entries = dockEntries,
-                            tileSize = if (compact) 44.dp else 52.dp,
-                            tileRadius = if (compact) 13.dp else 16.dp,
-                            gap = if (compact) 8.dp else 12.dp,
-                            horizontalPadding = if (compact) 12.dp else 16.dp,
+                            tileSize = tileSize,
+                            tileRadius = tileRadius,
+                            gap = tileSize * 0.23f,
+                            horizontalPadding = tileSize * 0.31f,
                             onAppClick = { app ->
                                 keyboardController?.hide()
                                 launchApp(context, app)
@@ -481,7 +488,7 @@ fun Dock(
                                 .clip(RoundedCornerShape(2.dp))
                                 .background(Color.White.copy(alpha = 0.55f))
                         )
-                        if (!wallpaperMode) {
+                        if (panel == Panel.Drawer) {
                             Spacer(modifier = Modifier.height(16.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -532,14 +539,18 @@ fun Dock(
                         }
                     }
 
-                    if (wallpaperMode) {
-                        WallpaperManager(
+                    when (panel) {
+                        Panel.Wallpapers -> WallpaperManager(
                             controller = wallpaperController,
                             onClose = { drawerOpen = false },
                             modifier = Modifier.weight(1f)
                         )
-                    } else {
-                        LazyVerticalGrid(
+                        Panel.Settings -> SettingsPanel(
+                            settings = settings,
+                            onClose = { drawerOpen = false },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Panel.Drawer -> LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Adaptive(minSize = 76.dp),
                             modifier = Modifier

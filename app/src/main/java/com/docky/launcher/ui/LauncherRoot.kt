@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import com.docky.launcher.data.LauncherSettingsController
 import com.docky.launcher.data.WallpaperController
 import com.docky.launcher.data.pickDockApps
 import com.docky.launcher.data.rememberInstalledApps
@@ -21,11 +22,15 @@ fun LauncherRoot() {
     val wallpaperController = remember(context) {
         WallpaperController(context.applicationContext)
     }
+    val settings = remember(context) {
+        LauncherSettingsController(context.applicationContext)
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         WallpaperLayer(
             hazeState = hazeState,
             wallpaper = wallpaperController.selectedItem(),
+            dim = settings.wallpaperDim,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -34,6 +39,7 @@ fun LauncherRoot() {
             dockApps = dockApps,
             allApps = apps,
             wallpaperController = wallpaperController,
+            settings = settings,
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
