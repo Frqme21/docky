@@ -7,6 +7,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -59,8 +61,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +77,8 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.hypot
 
 private sealed interface DockEntry {
     data class Installed(val app: AppInfo) : DockEntry
@@ -121,6 +127,7 @@ fun Dock(
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
     val dark = isSystemInDarkTheme()
 
     var drawerOpen by remember { mutableStateOf(false) }
@@ -135,6 +142,59 @@ fun Dock(
         derivedStateOf {
             gridState.firstVisibleItemIndex == 0 &&
                 gridState.firstVisibleItemScrollOffset == 0
+        }
+    }
+
+    // Pull-down-to-close. This runs on the ancestor of the grid in the Initial
+    // pointer pass, so it sees the touch before the LazyVerticalGrid's own scroll
+    // handling. That's what lets us claim a downward pull over the app icons
+    // (the grid would otherwise consume it as a scroll/overscroll). Only a
+    // downward, mostly-vertical pull while the grid is at the very top is claimed;
+    // everything else is left to the grid so normal scrolling still works.
+    val closeThresholdPx = with(density) { 64.dp.toPx() }
+    val pullToCloseModifier = Modifier.pointerInput(closeThresholdPx) {
+        awaitEachGesture {
+            val down = awaitFirstDown(
+                requireUnconsumed = false,
+                pass = PointerEventPass.Initial
+            )
+            var totalDx = 0f
+            var totalDy = 0f
+            var claimed = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                val dx = change.position.x - change.previousPosition.x
+                val dy = change.position.y - change.previousPosition.y
+
+                if (!claimed) {
+                    // Leave everything to the grid unless it's at the top.
+                    if (!atTop.value) break
+                    totalDx += dx
+                    totalDy += dy
+                    // Wait until the gesture clears touch slop, then decide
+                    // whether it's a downward vertical pull worth claiming.
+                    if (hypot(totalDx, totalDy) > viewConfiguration.touchSlop) {
+                        if (totalDy > 0f && abs(totalDy) >= abs(totalDx)) {
+                            claimed = true
+                        } else {
+                            break
+                        }
+                    }
+                } else {
+                    totalDy += dy
+                }
+
+                if (claimed) {
+                    // Stop the grid from scrolling/stretching under the pull.
+                    change.consume()
+                    if (totalDy > closeThresholdPx) {
+                        drawerOpen = false
+                        break
+                    }
+                }
+            }
         }
     }
 
@@ -313,6 +373,7 @@ fun Dock(
                             translationY = (1f - expandProgress) * 16f
                         }
                         .statusBarsPadding()
+                        .then(pullToCloseModifier)
                 ) {
                     Column(
                         modifier = Modifier
@@ -381,27 +442,7 @@ fun Dock(
                         columns = GridCells.Adaptive(minSize = 76.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
-                            .then(
-                                if (atTop.value) {
-                                    // Pull down hard over the app icons to close the drawer,
-                                    // but only when the grid is scrolled to the top so normal
-                                    // scrolling isn't blocked further down the list.
-                                    Modifier.pointerInput(Unit) {
-                                        var dragY = 0f
-                                        detectVerticalDragGestures(
-                                            onDragStart = { dragY = 0f },
-                                            onDragEnd = {
-                                                if (dragY > 56f) drawerOpen = false
-                                            }
-                                        ) { _, dragAmount ->
-                                            dragY += dragAmount
-                                        }
-                                    }
-                                } else {
-                                    Modifier
-                                }
-                            ),
+                            .fillMaxWidth(),
                         contentPadding = PaddingValues(
                             horizontal = 16.dp,
                             vertical = 8.dp
