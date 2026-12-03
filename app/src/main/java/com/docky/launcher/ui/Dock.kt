@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
@@ -43,6 +45,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -125,6 +128,15 @@ fun Dock(
 
     val lift = remember { Animatable(0f) }
     val expand = remember { Animatable(0f) }
+
+    // Grid scroll state, used to only allow pull-to-close when at the top.
+    val gridState = rememberLazyGridState()
+    val atTop = remember(gridState) {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex == 0 &&
+                gridState.firstVisibleItemScrollOffset == 0
+        }
+    }
 
     LaunchedEffect(drawerOpen) {
         if (drawerOpen) {
@@ -305,17 +317,6 @@ fun Dock(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .pointerInput(Unit) {
-                                var dragY = 0f
-                                detectVerticalDragGestures(
-                                    onDragStart = { dragY = 0f },
-                                    onDragEnd = {
-                                        if (dragY > 56f) drawerOpen = false
-                                    }
-                                ) { _, dragAmount ->
-                                    dragY += dragAmount
-                                }
-                            }
                             .padding(horizontal = 20.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -376,10 +377,31 @@ fun Dock(
                     }
 
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Adaptive(minSize = 76.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .then(
+                                if (atTop.value) {
+                                    // Pull down hard over the app icons to close the drawer,
+                                    // but only when the grid is scrolled to the top so normal
+                                    // scrolling isn't blocked further down the list.
+                                    Modifier.pointerInput(Unit) {
+                                        var dragY = 0f
+                                        detectVerticalDragGestures(
+                                            onDragStart = { dragY = 0f },
+                                            onDragEnd = {
+                                                if (dragY > 56f) drawerOpen = false
+                                            }
+                                        ) { _, dragAmount ->
+                                            dragY += dragAmount
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            ),
                         contentPadding = PaddingValues(
                             horizontal = 16.dp,
                             vertical = 8.dp
