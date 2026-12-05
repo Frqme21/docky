@@ -380,23 +380,28 @@ fun Dock(
         } else {
             maxWidth * (-swapDirection) * (1f - (swapProgress - 0.5f) / 0.5f)
         }
-        val style = remember(dark, settings.blurRadius) {
+        val panelAlpha = if (dark) 0.16f else 0.42f
+        val dockAlpha = settings.dockOpacity
+        val tintAlpha = dockAlpha + (maxOf(dockAlpha, panelAlpha) - dockAlpha) * vExpandProgress
+        val opacityScale = (tintAlpha / 0.42f).coerceIn(0f, 1f)
+        val style = remember(tintAlpha, settings.blurRadius) {
             HazeStyle(
                 backgroundColor = Color.Transparent,
                 tints = listOf(
                     HazeTint(
-                        Color.White.copy(alpha = if (dark) 0.16f else 0.42f)
+                        Color.White.copy(alpha = tintAlpha)
                     )
                 ),
                 blurRadius = settings.blurRadius.dp,
-                noiseFactor = 0.02f
+                noiseFactor = if (tintAlpha > 0.01f) 0.02f else 0f
             )
         }
         val blurEnabled = settings.blurRadius > 0f &&
             (vExpandProgress < 0.02f || vExpandProgress > 0.95f)
-        val shadowModifier = if (vExpandProgress < 0.001f && hExpandProgress < 0.001f) {
+        val shadowElevation = (24.dp + 10.dp * liftProgress) * (dockAlpha / 0.35f).coerceIn(0f, 1f)
+        val shadowModifier = if (vExpandProgress < 0.001f && hExpandProgress < 0.001f && shadowElevation > 0.5.dp) {
             Modifier.shadow(
-                elevation = 24.dp + 10.dp * liftProgress,
+                elevation = shadowElevation,
                 shape = shape,
                 clip = false
             )
@@ -416,7 +421,7 @@ fun Dock(
                 }
                 .border(
                     width = 1.dp,
-                    color = Color.White.copy(alpha = 0.18f + 0.18f * vExpandProgress),
+                    color = Color.White.copy(alpha = (0.18f * (0.35f + 0.65f * opacityScale)) + 0.18f * vExpandProgress),
                     shape = shape
                 )
         ) {
@@ -426,9 +431,9 @@ fun Dock(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.12f),
+                                Color.White.copy(alpha = 0.12f * opacityScale),
                                 Color.Transparent,
-                                Color.Black.copy(alpha = 0.05f)
+                                Color.Black.copy(alpha = 0.05f * opacityScale)
                             )
                         )
                     )

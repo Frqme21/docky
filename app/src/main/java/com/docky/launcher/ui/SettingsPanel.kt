@@ -52,6 +52,8 @@ import com.docky.launcher.data.LauncherSettingsController.Companion.DOCK_HEIGHT_
 import com.docky.launcher.data.LauncherSettingsController.Companion.DOCK_HEIGHT_MIN
 import com.docky.launcher.data.LauncherSettingsController.Companion.DOCK_OFFSET_MAX
 import com.docky.launcher.data.LauncherSettingsController.Companion.DOCK_OFFSET_MIN
+import com.docky.launcher.data.LauncherSettingsController.Companion.DOCK_OPACITY_MAX
+import com.docky.launcher.data.LauncherSettingsController.Companion.DOCK_OPACITY_MIN
 import com.docky.launcher.data.LauncherSettingsController.Companion.DOCK_ROUNDNESS_MAX
 import com.docky.launcher.data.LauncherSettingsController.Companion.DOCK_ROUNDNESS_MIN
 import com.docky.launcher.data.LauncherSettingsController.Companion.ICON_ROUNDNESS_MAX
@@ -150,6 +152,13 @@ fun SettingsPanel(
                 value = settings.blurRadius,
                 range = BLUR_RADIUS_MIN..BLUR_RADIUS_MAX,
                 onChange = settings::updateBlurRadius
+            )
+            SliderRow(
+                label = "Dock opacity",
+                valueLabel = "${(settings.dockOpacity * 100).roundToInt()}%",
+                value = settings.dockOpacity,
+                range = DOCK_OPACITY_MIN..DOCK_OPACITY_MAX,
+                onChange = settings::updateDockOpacity
             )
             SliderRow(
                 label = "Wallpaper dim",
@@ -258,7 +267,7 @@ private fun DockPreview(
                 .width(300.dp)
                 .height(settings.dockHeight.dp)
                 .clip(dockShape)
-                .background(Color.White.copy(alpha = 0.16f))
+                .background(Color.White.copy(alpha = settings.dockOpacity))
                 .border(1.dp, Color.White.copy(alpha = 0.28f), dockShape),
             contentAlignment = Alignment.Center
         ) {
