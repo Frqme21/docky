@@ -1,4 +1,4 @@
-### new discord at:
+### new discord for my launchers at:
 https://discord.gg/MHmpZgkXxs
 <div align="center">
 
