@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import com.docky.launcher.data.DockStore
 import com.docky.launcher.data.LauncherSettingsController
 import com.docky.launcher.data.WallpaperController
 import com.docky.launcher.data.pickDockApps
@@ -17,13 +18,26 @@ import dev.chrisbanes.haze.rememberHazeState
 fun LauncherRoot() {
     val hazeState = rememberHazeState()
     val apps = rememberInstalledApps()
-    val dockApps = remember(apps) { pickDockApps(apps) }
     val context = LocalContext.current
     val wallpaperController = remember(context) {
         WallpaperController(context.applicationContext)
     }
     val settings = remember(context) {
         LauncherSettingsController(context.applicationContext)
+    }
+    val dockStore = remember(context) {
+        DockStore(context.applicationContext)
+    }
+
+    // User-chosen dock apps, falling back to the auto-picked ones until the
+    // user edits the dock.
+    val dockApps = remember(dockStore.isCustomized, dockStore.packages, apps) {
+        if (!dockStore.isCustomized) {
+            pickDockApps(apps)
+        } else {
+            val byComponent = apps.associateBy { it.componentName }
+            dockStore.packages.mapNotNull { byComponent[it] }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -39,6 +53,7 @@ fun LauncherRoot() {
             dockApps = dockApps,
             allApps = apps,
             wallpaperController = wallpaperController,
+            dockStore = dockStore,
             settings = settings,
             modifier = Modifier
                 .fillMaxSize()

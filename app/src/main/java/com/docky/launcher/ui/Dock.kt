@@ -3,6 +3,7 @@ package com.docky.launcher.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -11,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,22 +22,27 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.PlayArrow
@@ -50,8 +58,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,16 +73,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import android.content.ComponentName
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.docky.launcher.data.AppInfo
+import com.docky.launcher.data.DockStore
 import com.docky.launcher.data.LauncherSettingsController
 import com.docky.launcher.data.WallpaperController
 import com.docky.launcher.data.launchApp
@@ -82,6 +99,7 @@ import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 private sealed interface DockEntry {
     data class Installed(val app: AppInfo) : DockEntry
@@ -130,21 +148,37 @@ fun Dock(
     dockApps: List<AppInfo>,
     allApps: List<AppInfo>,
     wallpaperController: WallpaperController,
+    dockStore: DockStore,
     settings: LauncherSettingsController,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val dark = isSystemInDarkTheme()
 
     var drawerOpen by remember { mutableStateOf(false) }
-    // Which panel the expanded dock turns into.
     var panel by remember { mutableStateOf(Panel.Drawer) }
-    // Set by the dock gesture, applied a frame later so the finishing pointer
-    // events of the swipe can't land on the panel that's opening.
     var pendingPanel by remember { mutableStateOf<Panel?>(null) }
     var query by remember { mutableStateOf("") }
+
+    // Dock editing draft state, seeded from the visible/stored dock when opened.
+    var editingDock by remember { mutableStateOf(false) }
+    var draftPackages by remember { mutableStateOf<List<ComponentName>>(emptyList()) }
+    var draftSlotCount by remember { mutableStateOf(5) }
+
+    fun openDockEditor() {
+        val installed = allApps.mapTo(HashSet()) { it.componentName }
+        val initialPackages = if (!dockStore.isCustomized) {
+            dockApps.map { it.componentName }
+        } else {
+            dockStore.packages.filter { it in installed }
+        }
+        draftPackages = initialPackages
+        draftSlotCount = maxOf(dockStore.slotCount, initialPackages.size).coerceIn(3, 8)
+        editingDock = true
+    }
 
     // Staged morph animation. The app drawer (swipe up) uses the classic
     // "rise to the middle, then expand" motion. The side panels (swipe left =
@@ -294,12 +328,12 @@ fun Dock(
     val hExpandProgress = hExpand.value.coerceIn(0f, 1f)
     val vExpandProgress = vExpand.value.coerceIn(0f, 1f)
 
-    BackHandler(enabled = drawerOpen) {
-        drawerOpen = false
+    BackHandler(enabled = drawerOpen || editingDock) {
+        if (editingDock) editingDock = false else drawerOpen = false
     }
 
-    val dockEntries = remember(dockApps) {
-        if (dockApps.isEmpty()) {
+    val dockEntries = remember(dockApps, dockStore.isCustomized) {
+        if (!dockStore.isCustomized && dockApps.isEmpty()) {
             DemoDockApps
         } else {
             dockApps.map { DockEntry.Installed(it) }
@@ -411,6 +445,16 @@ fun Dock(
                             scaleY = scale
                         }
                         .pointerInput(Unit) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    if (!drawerOpen && !editingDock) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        openDockEditor()
+                                    }
+                                }
+                            )
+                        }
+                        .pointerInput(Unit) {
                             var dx = 0f
                             var dy = 0f
                             detectDragGestures(
@@ -419,7 +463,7 @@ fun Dock(
                                     dy = 0f
                                 },
                                 onDragEnd = {
-                                    if (!drawerOpen) {
+                                    if (!drawerOpen && !editingDock) {
                                         if (abs(dx) > abs(dy)) {
                                             if (dx < -48f) {
                                                 // Swipe left opens the wallpaper manager.
@@ -444,18 +488,41 @@ fun Dock(
                     // Icons are shown only for the original dock; once the
                     // swapped-in dock arrives it is intentionally empty.
                     if (swapProgress < 0.5f) {
-                        DockRow(
-                            entries = dockEntries,
-                            tileSize = tileSize,
-                            tileRadius = tileRadius,
-                            gap = tileSize * 0.23f,
-                            horizontalPadding = tileSize * 0.31f,
-                            onAppClick = { app ->
-                                keyboardController?.hide()
-                                launchApp(context, app)
-                                drawerOpen = false
-                            }
-                        )
+                        if (dockEntries.isEmpty()) {
+                            Text(
+                                text = "Long-press to edit dock",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            )
+                        } else {
+                            val count = dockEntries.size
+                            val horizontalPadding = tileSize * 0.31f
+                            val baseGap = tileSize * 0.23f
+                            val available = (closedWidth - horizontalPadding * 2).coerceAtLeast(tileSize)
+                            val needed = tileSize * count + baseGap * (count - 1).coerceAtLeast(0)
+                            val fitScale = if (needed > available) available / needed else 1f
+                            val effectiveTileSize = tileSize * fitScale
+                            val effectiveGap = baseGap * fitScale
+                            val effectiveTileRadius = effectiveTileSize * (0.5f * settings.iconRoundness)
+
+                            DockRow(
+                                entries = dockEntries,
+                                tileSize = effectiveTileSize,
+                                tileRadius = effectiveTileRadius,
+                                gap = effectiveGap,
+                                horizontalPadding = horizontalPadding,
+                                onAppClick = { app ->
+                                    keyboardController?.hide()
+                                    launchApp(context, app)
+                                    drawerOpen = false
+                                },
+                                onLongPress = {
+                                    if (!drawerOpen && !editingDock) {
+                                        openDockEditor()
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -538,7 +605,6 @@ fun Dock(
                             }
                         }
                     }
-
                     when (panel) {
                         Panel.Wallpapers -> WallpaperManager(
                             controller = wallpaperController,
@@ -577,6 +643,7 @@ fun Dock(
                                 items(filteredApps, key = { it.componentName }) { app ->
                                     AppGridItem(
                                         app = app,
+                                        inDock = dockApps.any { it.componentName == app.componentName },
                                         onClick = {
                                             keyboardController?.hide()
                                             launchApp(context, app)
@@ -590,6 +657,55 @@ fun Dock(
                 }
             }
         }
+
+        // Dock edit overlay: slides up over everything when the dock pill is
+        // long-pressed. Cancel discards the draft; Save commits to DockStore.
+        if (editingDock) {
+            DockEditOverlay(
+                allApps = allApps,
+                draftPackages = draftPackages,
+                draftSlotCount = draftSlotCount,
+                onToggle = { app ->
+                    val cn = app.componentName
+                    val existingIndex = draftPackages.indexOf(cn)
+                    if (existingIndex >= 0) {
+                        draftPackages = draftPackages.toMutableList().apply { removeAt(existingIndex) }.toList()
+                    } else if (draftPackages.size < draftSlotCount) {
+                        draftPackages = draftPackages + cn
+                    }
+                },
+                onRemove = { index ->
+                    if (index in draftPackages.indices) {
+                        draftPackages = draftPackages.toMutableList().apply { removeAt(index) }.toList()
+                    }
+                },
+                onMove = { from, to ->
+                    if (from in draftPackages.indices && to in draftPackages.indices) {
+                        val list = draftPackages.toMutableList()
+                        val item = list.removeAt(from)
+                        list.add(to, item)
+                        draftPackages = list.toList()
+                    }
+                },
+                onSlotCountChange = { newCount ->
+                    val clamped = newCount.coerceIn(3, 8)
+                    draftSlotCount = clamped
+                    if (draftPackages.size > clamped) {
+                        draftPackages = draftPackages.take(clamped)
+                    }
+                },
+                onSave = {
+                    keyboardController?.hide()
+                    dockStore.commit(draftPackages, draftSlotCount)
+                    editingDock = false
+                },
+                onCancel = {
+                    keyboardController?.hide()
+                    editingDock = false
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -600,7 +716,8 @@ private fun DockRow(
     tileRadius: Dp,
     gap: Dp,
     horizontalPadding: Dp,
-    onAppClick: (AppInfo) -> Unit
+    onAppClick: (AppInfo) -> Unit,
+    onLongPress: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -621,7 +738,8 @@ private fun DockRow(
                     if (entry is DockEntry.Installed) {
                         onAppClick(entry.app)
                     }
-                }
+                },
+                onLongPress = onLongPress
             )
         }
     }
@@ -632,15 +750,72 @@ private fun DockTile(
     entry: DockEntry,
     size: Dp,
     radius: Dp,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongPress: () -> Unit
 ) {
     val shape = RoundedCornerShape(radius)
+    val haptic = LocalHapticFeedback.current
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
+
+    // Short tap launches; long-press opens the dock edit overlay. Cancels
+    // cleanly if the finger moves past touch slop so dock swipes still work.
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
+        label = "tileScale"
+    )
 
     Box(
         modifier = Modifier
             .size(size)
             .clip(shape)
-            .clickable(onClick = onClick)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    val touchSlop = viewConfiguration.touchSlop
+                    val longPressMs = viewConfiguration.longPressTimeoutMillis
+                    var movedTooFar = false
+                    var lifted = false
+                    try {
+                        val timedOut = withTimeoutOrNull(longPressMs) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) {
+                                    lifted = true
+                                    break
+                                }
+                                if ((change.position - down.position).getDistance() > touchSlop) {
+                                    movedTooFar = true
+                                    break
+                                }
+                            }
+                        } == null
+
+                        if (lifted && !movedTooFar) {
+                            pressed = false
+                            currentOnClick()
+                        } else if (timedOut && !movedTooFar && !lifted) {
+                            pressed = false
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            currentOnLongPress()
+                            // Swallow remaining events until lift so parent swipe doesn't fire.
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed) break
+                            }
+                        }
+                    } finally {
+                        pressed = false
+                    }
+                }
+            }
             .border(
                 width = 1.dp,
                 color = Color.White.copy(alpha = 0.24f),
@@ -675,21 +850,57 @@ private fun DockTile(
 @Composable
 private fun AppGridItem(
     app: AppInfo,
+    inDock: Boolean = false,
     onClick: () -> Unit
 ) {
+    // Short tap launches; no long-press here (dock editing is triggered from
+    // the dock pill, not app icons).
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
+        label = "appScale"
+    )
+
     Column(
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clickable(onClick = { pressed = true; onClick() })
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Image(
-            bitmap = app.icon,
-            contentDescription = app.label,
+        Box(
             modifier = Modifier
                 .size(52.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color.White.copy(alpha = 0.08f))
-        )
+                .background(Color.White.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap = app.icon,
+                contentDescription = app.label,
+                modifier = Modifier.matchParentSize()
+            )
+            if (inDock) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = "In dock",
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
         Text(
             text = app.label,
             color = MaterialTheme.colorScheme.onSurface,
@@ -698,5 +909,446 @@ private fun AppGridItem(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
+    }
+}
+
+/**
+ * Dock editor sheet: long-press the dock pill to open this slide-up overlay.
+ * Draft state (add / remove / drag-to-reorder / slot count) is held locally
+ * until the user taps Save (commits to DockStore) or Cancel (discards).
+ */
+@Composable
+private fun DockEditOverlay(
+    allApps: List<AppInfo>,
+    draftPackages: List<ComponentName>,
+    draftSlotCount: Int,
+    onToggle: (AppInfo) -> Unit,
+    onRemove: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onSlotCountChange: (Int) -> Unit,
+    onSave: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val dark = isSystemInDarkTheme()
+    val byComponent = remember(allApps) { allApps.associateBy { it.componentName } }
+
+    val cardBg = if (dark) Color(0xFF0F172A) else Color(0xFFF8FAFC)
+    val textPrimary = if (dark) Color.White else Color(0xFF0F172A)
+    val textSecondary = textPrimary.copy(alpha = 0.65f)
+    val surfaceSubtle = textPrimary.copy(alpha = if (dark) 0.10f else 0.07f)
+    val surfaceSelected = textPrimary.copy(alpha = if (dark) 0.18f else 0.12f)
+    val borderSubtle = textPrimary.copy(alpha = 0.14f)
+    val saveBg = if (dark) Color.White else Color(0xFF0F172A)
+    val saveText = if (dark) Color(0xFF0F172A) else Color.White
+
+    var query by remember { mutableStateOf("") }
+    val filteredApps = remember(query, allApps) {
+        if (query.isBlank()) {
+            allApps
+        } else {
+            allApps.filter { it.label.contains(query, ignoreCase = true) }
+        }
+    }
+    val inDraft = remember(draftPackages) { draftPackages.toSet() }
+    val full = draftPackages.size >= draftSlotCount
+
+    // Slide up over the wallpaper & dock.
+    val slide = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        slide.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f)
+        )
+    }
+
+    val gridState = rememberLazyGridState()
+
+    Box(modifier.fillMaxSize()) {
+        // Dim background: tapping outside the card cancels the edit.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f * slide.value))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onCancel
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 16.dp)
+                .graphicsLayer {
+                    translationY = (1f - slide.value) * 320f
+                    alpha = slide.value
+                },
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 600.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.88f)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(cardBg)
+                    .border(1.dp, borderSubtle, RoundedCornerShape(28.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .padding(20.dp)
+            ) {
+                // ---- Cancel / Save pills ----
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onCancel)
+                            .background(surfaceSubtle)
+                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            color = textPrimary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "Edit Dock",
+                        color = textPrimary,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onSave)
+                            .background(saveBg)
+                            .padding(horizontal = 24.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "Save",
+                            color = saveText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                // ---- Slot count ----
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Slots (${draftPackages.size}/$draftSlotCount)",
+                        color = textSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val canDecrease = draftSlotCount > 3
+                        val canIncrease = draftSlotCount < 8
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(surfaceSubtle)
+                                .clickable(enabled = canDecrease) {
+                                    onSlotCountChange((draftSlotCount - 1).coerceAtLeast(3))
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "−",
+                                color = textPrimary.copy(alpha = if (canDecrease) 1f else 0.35f),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Text(
+                            text = draftSlotCount.toString(),
+                            color = textPrimary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.width(26.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(surfaceSubtle)
+                                .clickable(enabled = canIncrease) {
+                                    onSlotCountChange((draftSlotCount + 1).coerceAtMost(8))
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "+",
+                                color = textPrimary.copy(alpha = if (canIncrease) 1f else 0.35f),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // ---- Draft pill ----
+                Text(
+                    text = "Drag icons to reorder • Tap X to remove",
+                    color = textSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(Modifier.height(8.dp))
+
+                var draggedKey by remember { mutableStateOf<ComponentName?>(null) }
+                var dragOffset by remember { mutableFloatStateOf(0f) }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(surfaceSubtle, RoundedCornerShape(18.dp))
+                        .padding(10.dp)
+                ) {
+                    val gap = 8.dp
+                    val slotSize = minOf(
+                        56.dp,
+                        ((maxWidth - gap * (draftSlotCount - 1)) / draftSlotCount).coerceAtLeast(32.dp)
+                    )
+                    val iconSize = slotSize * 0.72f
+                    val pitchPx = with(density) { (slotSize + gap).toPx() }
+                    val currentOnMove by rememberUpdatedState(onMove)
+                    val currentCount by rememberUpdatedState(draftPackages.size)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Filled slots: drag to reorder, tap X to remove.
+                        draftPackages.forEachIndexed { index, cn ->
+                            val app = byComponent[cn] ?: return@forEachIndexed
+                            key(cn) {
+                                val currentIndex by rememberUpdatedState(index)
+                                val isDragging = draggedKey == cn
+                                Box(
+                                    modifier = Modifier
+                                        .size(slotSize)
+                                        .zIndex(if (isDragging) 1f else 0f)
+                                        .pointerInput(cn) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    draggedKey = cn
+                                                    dragOffset = 0f
+                                                },
+                                                onDragEnd = {
+                                                    if (draggedKey == cn) {
+                                                        val move = (dragOffset / pitchPx).roundToInt()
+                                                        val targetIndex = (currentIndex + move)
+                                                            .coerceIn(0, (currentCount - 1).coerceAtLeast(0))
+                                                        if (targetIndex != currentIndex) {
+                                                            currentOnMove(currentIndex, targetIndex)
+                                                        }
+                                                    }
+                                                    draggedKey = null
+                                                    dragOffset = 0f
+                                                },
+                                                onDragCancel = {
+                                                    draggedKey = null
+                                                    dragOffset = 0f
+                                                }
+                                            ) { change, dragAmount ->
+                                                change.consume()
+                                                dragOffset += dragAmount.x
+                                            }
+                                        }
+                                        .graphicsLayer {
+                                            translationX = if (isDragging) dragOffset else 0f
+                                            scaleX = if (isDragging) 1.08f else 1f
+                                            scaleY = if (isDragging) 1.08f else 1f
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        bitmap = app.icon,
+                                        contentDescription = app.label,
+                                        modifier = Modifier
+                                            .size(iconSize)
+                                            .clip(RoundedCornerShape(iconSize * 0.28f))
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFEF4444))
+                                            .clickable { onRemove(currentIndex) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove from dock",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Empty-slot placeholders.
+                        val emptyCount = (draftSlotCount - draftPackages.size).coerceAtLeast(0)
+                        repeat(emptyCount) {
+                            Box(
+                                modifier = Modifier
+                                    .size(slotSize)
+                                    .background(surfaceSubtle, RoundedCornerShape(12.dp))
+                                    .border(1.dp, borderSubtle, RoundedCornerShape(12.dp))
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                // ---- Search + app picker ----
+                TextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    singleLine = true,
+                    placeholder = { Text("Search apps", color = textSecondary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = textSecondary
+                        )
+                    },
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = surfaceSelected,
+                        unfocusedContainerColor = surfaceSubtle,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        cursorColor = textPrimary,
+                        focusedTextColor = textPrimary,
+                        unfocusedTextColor = textPrimary,
+                        focusedPlaceholderColor = textSecondary,
+                        unfocusedPlaceholderColor = textSecondary
+                    )
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(minSize = 76.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (filteredApps.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No apps found",
+                                color = textSecondary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        items(filteredApps, key = { it.componentName }) { app ->
+                            val selected = inDraft.contains(app.componentName)
+                            val enabled = selected || !full
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) surfaceSelected else surfaceSubtle)
+                                    .clickable(enabled = enabled) { onToggle(app) }
+                                    .alpha(if (enabled) 1f else 0.45f)
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(48.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        bitmap = app.icon,
+                                        contentDescription = app.label,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF10B981)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Check,
+                                                contentDescription = "In dock",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = app.label,
+                                    color = textPrimary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (full) {
+                    Text(
+                        text = "Dock is full ($draftSlotCount slots) — tap an app with ✓ or X to remove",
+                        color = textSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                    )
+                }
+            }
+        }
     }
 }
