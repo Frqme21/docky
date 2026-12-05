@@ -1,3 +1,5 @@
+### new discord at:
+https://discord.gg/MHmpZgkXxs
 <div align="center">
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:141A2C,55:1B2A4A,100:070A12&height=210&section=header&text=DOCKY&fontSize=74&fontColor=F6F8FF&fontAlignY=36&desc=Android%2015%20launcher%20%C2%B7%20glass%20dock%20%C2%B7%20live%20widgets&descAlignY=56&descSize=18&animation=fadeIn" alt="Docky" width="100%" />
