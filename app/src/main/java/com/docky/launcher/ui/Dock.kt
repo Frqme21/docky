@@ -613,6 +613,7 @@ fun Dock(
                         )
                         Panel.Settings -> SettingsPanel(
                             settings = settings,
+                            wallpaper = wallpaperController.selectedItem(),
                             onClose = { drawerOpen = false },
                             modifier = Modifier.weight(1f)
                         )

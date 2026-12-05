@@ -17,7 +17,6 @@ import dev.chrisbanes.haze.rememberHazeState
 @Composable
 fun LauncherRoot() {
     val hazeState = rememberHazeState()
-    val apps = rememberInstalledApps()
     val context = LocalContext.current
     val wallpaperController = remember(context) {
         WallpaperController(context.applicationContext)
@@ -28,6 +27,10 @@ fun LauncherRoot() {
     val dockStore = remember(context) {
         DockStore(context.applicationContext)
     }
+    val apps = rememberInstalledApps(
+        themedIcons = settings.themedIcons,
+        wallpaper = wallpaperController.selectedItem()
+    )
 
     // User-chosen dock apps, falling back to the auto-picked ones until the
     // user edits the dock.

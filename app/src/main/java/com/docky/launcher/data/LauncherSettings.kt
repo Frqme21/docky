@@ -3,6 +3,7 @@ package com.docky.launcher.data
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /**
@@ -55,6 +56,12 @@ class LauncherSettingsController(context: Context) {
     )
         private set
 
+    /** Whether to render app icons with Android's wallpaper-themed monochrome style. */
+    var themedIcons by mutableStateOf(
+        prefs.getBoolean(KEY_THEMED_ICONS, THEMED_ICONS_DEFAULT)
+    )
+        private set
+
     fun updateDockHeight(value: Float) {
         dockHeight = value.coerceIn(DOCK_HEIGHT_MIN, DOCK_HEIGHT_MAX)
         prefs.edit().putFloat(KEY_DOCK_HEIGHT, dockHeight).apply()
@@ -90,6 +97,11 @@ class LauncherSettingsController(context: Context) {
         prefs.edit().putFloat(KEY_WALLPAPER_DIM, wallpaperDim).apply()
     }
 
+    fun updateThemedIcons(enabled: Boolean) {
+        themedIcons = enabled
+        prefs.edit().putBoolean(KEY_THEMED_ICONS, themedIcons).apply()
+    }
+
     fun reset() {
         updateDockHeight(DOCK_HEIGHT_DEFAULT)
         updateIconRoundness(ICON_ROUNDNESS_DEFAULT)
@@ -98,6 +110,7 @@ class LauncherSettingsController(context: Context) {
         updateAnimationSpeed(ANIMATION_SPEED_DEFAULT)
         updateBlurRadius(BLUR_RADIUS_DEFAULT)
         updateWallpaperDim(WALLPAPER_DIM_DEFAULT)
+        updateThemedIcons(THEMED_ICONS_DEFAULT)
     }
 
     companion object {
@@ -110,6 +123,7 @@ class LauncherSettingsController(context: Context) {
         private const val KEY_ANIMATION_SPEED = "animation_speed"
         private const val KEY_BLUR_RADIUS = "blur_radius"
         private const val KEY_WALLPAPER_DIM = "wallpaper_dim"
+        private const val KEY_THEMED_ICONS = "themed_icons"
 
         const val DOCK_HEIGHT_MIN = 56f
         const val DOCK_HEIGHT_MAX = 104f
@@ -138,5 +152,7 @@ class LauncherSettingsController(context: Context) {
         const val WALLPAPER_DIM_MIN = 0f
         const val WALLPAPER_DIM_MAX = 0.6f
         const val WALLPAPER_DIM_DEFAULT = 0f
+
+        const val THEMED_ICONS_DEFAULT = false
     }
 }
