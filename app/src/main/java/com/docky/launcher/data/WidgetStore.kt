@@ -25,7 +25,8 @@ enum class WidgetType(
     Note("Quick Note", "Pin a note or reminder", 2, 2, 2, 4, 1, 4),
     Countdown("Countdown", "Days until an event", 2, 2, 2, 4, 1, 3),
     Timer("Focus Timer", "Tap to start or pause", 2, 2, 2, 4, 1, 3),
-    Visualizer("Visualizer", "Live system audio", 4, 2, 2, 4, 1, 3)
+    Visualizer("Visualizer", "Live system audio", 4, 2, 2, 4, 1, 3),
+    SystemWidget("System widget", "From another app", 2, 2, 1, 4, 1, 4)
 }
 
 enum class WidgetStyle(val label: String) {
@@ -57,13 +58,16 @@ data class PlacedWidget(
     val showSeconds: Boolean = false,
     val timerMinutes: Int = 25,
     val visualizerShape: VisualizerShape = VisualizerShape.Bars,
-    val visualizerGlow: Boolean = true
+    val visualizerGlow: Boolean = true,
+    val appWidgetId: Int = -1,
+    val appWidgetProvider: String = ""
 )
 
 private fun defaultTitleFor(type: WidgetType): String = when (type) {
     WidgetType.Note -> "Note"
     WidgetType.Countdown -> "Weekend"
     WidgetType.Timer -> "Focus"
+    WidgetType.SystemWidget -> "Widget"
     else -> type.title
 }
 
@@ -89,6 +93,43 @@ class WidgetStore(context: Context) {
             type = type,
             col = col,
             row = row
+        )
+        widgets = widgets + created
+        save()
+        return created
+    }
+
+    /**
+     * Places a bound Android app widget on the grid. The id/provider come from
+     * [com.docky.launcher.widgets.SystemWidgetHost] once binding succeeds.
+     */
+    fun addSystemWidget(
+        appWidgetId: Int,
+        provider: String,
+        colSpan: Int,
+        rowSpan: Int
+    ): PlacedWidget? {
+        if (appWidgetId < 0) return null
+        val cols = colSpan.coerceIn(
+            WidgetType.SystemWidget.minCols,
+            minOf(WidgetType.SystemWidget.maxCols, GRID_COLS)
+        )
+        val rows = rowSpan.coerceIn(
+            WidgetType.SystemWidget.minRows,
+            minOf(WidgetType.SystemWidget.maxRows, GRID_ROWS)
+        )
+        val (col, row) = findFirstOpenSpot(cols, rows)
+        val created = PlacedWidget(
+            id = UUID.randomUUID().toString(),
+            type = WidgetType.SystemWidget,
+            col = col,
+            row = row,
+            colSpan = cols,
+            rowSpan = rows,
+            style = WidgetStyle.Minimal,
+            opacity = 0f,
+            appWidgetId = appWidgetId,
+            appWidgetProvider = provider
         )
         widgets = widgets + created
         save()
@@ -185,6 +226,8 @@ class WidgetStore(context: Context) {
                     put("timerMinutes", w.timerMinutes)
                     put("visualizerShape", w.visualizerShape.name)
                     put("visualizerGlow", w.visualizerGlow)
+                    put("appWidgetId", w.appWidgetId)
+                    put("appWidgetProvider", w.appWidgetProvider)
                 }
             )
         }
@@ -232,7 +275,9 @@ class WidgetStore(context: Context) {
                             showSeconds = obj.optBoolean("showSeconds", false),
                             timerMinutes = obj.optInt("timerMinutes", 25).coerceIn(1, 120),
                             visualizerShape = visualizerShape,
-                            visualizerGlow = obj.optBoolean("visualizerGlow", true)
+                            visualizerGlow = obj.optBoolean("visualizerGlow", true),
+                            appWidgetId = obj.optInt("appWidgetId", -1),
+                            appWidgetProvider = obj.optString("appWidgetProvider", "")
                         )
                     )
                 }

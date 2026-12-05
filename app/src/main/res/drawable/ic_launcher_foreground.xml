@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Glass dock capsule -->
+    <path
+        android:pathData="M31.85,44.51 L76.15,44.51 A9.49,9.49 0 0 1 76.15,63.49 L31.85,63.49 A9.49,9.49 0 0 1 31.85,44.51 Z"
+        android:fillAlpha="0.157"
+        android:fillColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeAlpha="0.92"
+        android:strokeColor="#FFFFFFFF" />
+    <!-- App dots -->
+    <path
+        android:pathData="M35.02,54 m-3.59,0 a3.59,3.59 0 1,0 7.18,0 a3.59,3.59 0 1,0 -7.18,0"
+        android:fillAlpha="0.92"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M47.68,54 m-3.59,0 a3.59,3.59 0 1,0 7.18,0 a3.59,3.59 0 1,0 -7.18,0"
+        android:fillAlpha="0.92"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M60.34,54 m-3.59,0 a3.59,3.59 0 1,0 7.18,0 a3.59,3.59 0 1,0 -7.18,0"
+        android:fillAlpha="0.92"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M73,54 m-3.59,0 a3.59,3.59 0 1,0 7.18,0 a3.59,3.59 0 1,0 -7.18,0"
+        android:fillAlpha="0.92"
+        android:fillColor="#FFFFFFFF" />
+</vector>

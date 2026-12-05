@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -16,6 +17,7 @@ import com.docky.launcher.data.WidgetStore
 import com.docky.launcher.data.WidgetType
 import com.docky.launcher.data.pickDockApps
 import com.docky.launcher.data.rememberInstalledApps
+import com.docky.launcher.widgets.SystemWidgetHost
 import dev.chrisbanes.haze.rememberHazeState
 
 @Composable
@@ -33,6 +35,13 @@ fun LauncherRoot() {
     }
     val widgetStore = remember(context) {
         WidgetStore(context.applicationContext)
+    }
+    val systemWidgetHost = remember(context) {
+        SystemWidgetHost(context.applicationContext)
+    }
+    DisposableEffect(systemWidgetHost) {
+        systemWidgetHost.startListening()
+        onDispose { systemWidgetHost.stopListening() }
     }
     val hasVisualizer = widgetStore.widgets.any { it.type == WidgetType.Visualizer }
     val visualizerState = rememberVisualizerState(enabled = hasVisualizer)
@@ -63,6 +72,7 @@ fun LauncherRoot() {
         HomeWidgetsLayer(
             widgetStore = widgetStore,
             visualizerState = visualizerState,
+            systemWidgetHost = systemWidgetHost,
             hazeState = hazeState,
             wallpaper = wallpaperController.selectedItem(),
             bottomClearance = (settings.dockHeight + 48f + settings.dockOffset.coerceAtLeast(0f)).dp,
@@ -79,6 +89,7 @@ fun LauncherRoot() {
             wallpaperController = wallpaperController,
             dockStore = dockStore,
             widgetStore = widgetStore,
+            systemWidgetHost = systemWidgetHost,
             settings = settings,
             modifier = Modifier
                 .fillMaxSize()

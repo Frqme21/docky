@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
@@ -75,6 +76,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -85,6 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.docky.launcher.audio.VISUALIZER_BANDS
 import com.docky.launcher.audio.VisualizerState
@@ -97,6 +100,7 @@ import com.docky.launcher.data.WidgetStore
 import com.docky.launcher.data.WidgetStyle
 import com.docky.launcher.data.WidgetType
 import com.docky.launcher.data.monetWidgetPalette
+import com.docky.launcher.widgets.SystemWidgetHost
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -114,6 +118,7 @@ import kotlin.math.roundToInt
 fun HomeWidgetsLayer(
     widgetStore: WidgetStore,
     visualizerState: VisualizerState,
+    systemWidgetHost: SystemWidgetHost,
     hazeState: HazeState,
     wallpaper: WallpaperItem?,
     bottomClearance: Dp,
@@ -127,6 +132,31 @@ fun HomeWidgetsLayer(
 
     var selectedId by remember { mutableStateOf<String?>(null) }
     var customizingId by remember { mutableStateOf<String?>(null) }
+
+    fun removeWidget(widget: PlacedWidget) {
+        if (widget.type == WidgetType.SystemWidget && widget.appWidgetId >= 0) {
+            systemWidgetHost.deleteWidget(widget.appWidgetId)
+        }
+        widgetStore.removeWidget(widget.id)
+    }
+
+    // Drop entries that were never bound (or were saved incompletely).
+    LaunchedEffect(widgetStore.widgets) {
+        widgetStore.widgets
+            .filter {
+                it.type == WidgetType.SystemWidget &&
+                    (it.appWidgetId < 0 || it.appWidgetProvider.isBlank())
+            }
+            .forEach { widgetStore.removeWidget(it.id) }
+    }
+
+    // Going home clears any widget selection or open customize sheet.
+    val homeRequests = HomeIntentBus.homeRequests
+    LaunchedEffect(homeRequests) {
+        if (homeRequests <= 0) return@LaunchedEffect
+        selectedId = null
+        customizingId = null
+    }
 
     var monetPalette by remember { mutableStateOf<MonetPalette?>(null) }
     LaunchedEffect(context, wallpaper?.id, dark) {
@@ -272,10 +302,50 @@ fun HomeWidgetsLayer(
                         blurRadius = blurRadius,
                         monetPalette = monetPalette,
                         visualizerState = visualizerState,
+                        systemWidgetHost = systemWidgetHost,
                         interactive = !isSelected,
                         isSelected = isSelected,
                         modifier = Modifier.fillMaxSize()
                     )
+
+                    if (widget.type == WidgetType.SystemWidget) {
+                        if (isSelected) {
+                            // Block the hosted view while it is being moved so
+                            // widget-internal scrolling doesn't eat the drag.
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {}
+                                    )
+                            )
+                        } else {
+                            // Small grip: hosted widgets consume their own
+                            // touches, so this is the reliable way to grab one.
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x990F172A))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        selectedId = widget.id
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "Edit ${widget.title}",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
 
                     if (isSelected) {
                         // Top-right Edit + Remove controls
@@ -309,7 +379,7 @@ fun HomeWidgetsLayer(
                                     .clip(CircleShape)
                                     .clickable {
                                         if (selectedId == widget.id) selectedId = null
-                                        widgetStore.removeWidget(widget.id)
+                                        removeWidget(widget)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -394,7 +464,7 @@ fun HomeWidgetsLayer(
             onDelete = {
                 customizingId = null
                 if (selectedId == editingWidget.id) selectedId = null
-                widgetStore.removeWidget(editingWidget.id)
+                removeWidget(editingWidget)
             },
             onDismiss = { customizingId = null }
         )
@@ -408,6 +478,7 @@ fun WidgetCard(
     blurRadius: Float,
     monetPalette: MonetPalette?,
     visualizerState: VisualizerState? = null,
+    systemWidgetHost: SystemWidgetHost? = null,
     interactive: Boolean,
     isSelected: Boolean = false,
     modifier: Modifier = Modifier
@@ -487,7 +558,34 @@ fun WidgetCard(
             }
         )
 
-    if (widget.type == WidgetType.Visualizer) {
+    if (widget.type == WidgetType.SystemWidget) {
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .then(
+                    if (isSelected) {
+                        Modifier.border(2.dp, Color.White.copy(alpha = 0.85f), shape)
+                    } else {
+                        Modifier
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (systemWidgetHost == null || widget.appWidgetId < 0) {
+                Text(
+                    text = "Widget unavailable",
+                    color = Color.White.copy(alpha = 0.72f),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else {
+                SystemWidgetContent(
+                    widget = widget,
+                    host = systemWidgetHost,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    } else if (widget.type == WidgetType.Visualizer) {
         Box(
             modifier = cardModifier,
             contentAlignment = Alignment.Center
@@ -511,10 +609,43 @@ fun WidgetCard(
                 WidgetType.Note -> NoteWidgetContent(widget, primaryText, secondaryText)
                 WidgetType.Countdown -> CountdownWidgetContent(widget, primaryText, secondaryText, accentColor)
                 WidgetType.Timer -> TimerWidgetContent(widget, primaryText, secondaryText, accentColor, interactive)
-                WidgetType.Visualizer -> Unit
+                WidgetType.Visualizer, WidgetType.SystemWidget -> Unit
             }
         }
     }
+}
+
+@Composable
+private fun SystemWidgetContent(
+    widget: PlacedWidget,
+    host: SystemWidgetHost,
+    modifier: Modifier = Modifier
+) {
+    val id = widget.appWidgetId
+    val density = LocalDensity.current
+    var lastWidth by remember(id) { mutableIntStateOf(0) }
+    var lastHeight by remember(id) { mutableIntStateOf(0) }
+
+    AndroidView(
+        modifier = modifier.onSizeChanged { size ->
+            if (size.width <= 0 || size.height <= 0) return@onSizeChanged
+            val widthDp = with(density) { size.width.toDp().value.roundToInt() }
+            val heightDp = with(density) { size.height.toDp().value.roundToInt() }
+            if (widthDp != lastWidth || heightDp != lastHeight) {
+                lastWidth = widthDp
+                lastHeight = heightDp
+                host.updateSize(id, widthDp, heightDp)
+            }
+        },
+        factory = { ctx ->
+            host.createView(id) ?: android.widget.TextView(ctx).apply {
+                text = "Widget unavailable"
+                gravity = android.view.Gravity.CENTER
+                setTextColor(android.graphics.Color.WHITE)
+                textSize = 12f
+            }
+        }
+    )
 }
 
 @Composable
@@ -1181,39 +1312,41 @@ private fun WidgetCustomizeSheet(
                     }
                 }
 
-                // Style selector
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Style",
-                        color = textSecondary,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                // Style selector (system widgets draw their own background)
+                if (widget.type != WidgetType.SystemWidget) {
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(surfaceSubtle)
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        WidgetStyle.entries.forEach { option ->
-                            val selected = widget.style == option
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (selected) doneBg else Color.Transparent)
-                                    .clickable { onUpdate { it.copy(style = option) } }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = option.label,
-                                    color = if (selected) doneText else textPrimary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                )
+                        Text(
+                            text = "Style",
+                            color = textSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(surfaceSubtle)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            WidgetStyle.entries.forEach { option ->
+                                val selected = widget.style == option
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (selected) doneBg else Color.Transparent)
+                                        .clickable { onUpdate { it.copy(style = option) } }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = option.label,
+                                        color = if (selected) doneText else textPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                }
                             }
                         }
                     }
@@ -1249,19 +1382,21 @@ private fun WidgetCustomizeSheet(
                 }
 
                 // Opacity & roundness
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Opacity", color = textSecondary, style = MaterialTheme.typography.bodySmall)
-                        Text("${(widget.opacity * 100).roundToInt()}%", color = textPrimary, style = MaterialTheme.typography.labelMedium)
+                if (widget.type != WidgetType.SystemWidget) {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Opacity", color = textSecondary, style = MaterialTheme.typography.bodySmall)
+                            Text("${(widget.opacity * 100).roundToInt()}%", color = textPrimary, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Slider(
+                            value = widget.opacity,
+                            onValueChange = { value -> onUpdate { it.copy(opacity = value) } },
+                            valueRange = 0f..1f
+                        )
                     }
-                    Slider(
-                        value = widget.opacity,
-                        onValueChange = { value -> onUpdate { it.copy(opacity = value) } },
-                        valueRange = 0f..1f
-                    )
                 }
 
                 Column {
@@ -1495,6 +1630,14 @@ private fun WidgetCustomizeSheet(
                                 }
                             }
                         }
+                    }
+
+                    WidgetType.SystemWidget -> {
+                        Text(
+                            text = "This widget is provided by another app. Resize it here or open the app to configure it.",
+                            color = textSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
 
                     WidgetType.Calendar, WidgetType.Battery -> Unit

@@ -105,6 +105,7 @@ import com.docky.launcher.data.LauncherSettingsController
 import com.docky.launcher.data.WallpaperController
 import com.docky.launcher.data.WidgetStore
 import com.docky.launcher.data.launchApp
+import com.docky.launcher.widgets.SystemWidgetHost
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -205,6 +206,7 @@ fun Dock(
     wallpaperController: WallpaperController,
     dockStore: DockStore,
     widgetStore: WidgetStore,
+    systemWidgetHost: SystemWidgetHost,
     settings: LauncherSettingsController,
     modifier: Modifier = Modifier
 ) {
@@ -324,6 +326,18 @@ fun Dock(
         pendingPanel = null
         panel = next
         drawerOpen = true
+    }
+
+    // A HOME intent means "go to the home screen": close any open panel or
+    // editor instead of resuming it, like a stock launcher.
+    val homeRequests = HomeIntentBus.homeRequests
+    LaunchedEffect(homeRequests) {
+        if (homeRequests <= 0) return@LaunchedEffect
+        pendingPanel = null
+        drawerOpen = false
+        editingDock = false
+        query = ""
+        keyboardController?.hide()
     }
 
     LaunchedEffect(drawerOpen, panel) {
@@ -761,8 +775,18 @@ fun Dock(
                         Panel.Widgets -> WidgetsPanel(
                             placedCount = widgetStore.widgets.size,
                             wallpaper = wallpaperController.selectedItem(),
+                            systemWidgetHost = systemWidgetHost,
                             onAddWidget = { type ->
                                 widgetStore.addWidget(type)
+                                drawerOpen = false
+                            },
+                            onAddSystemWidget = { id, info, cols, rows ->
+                                widgetStore.addSystemWidget(
+                                    appWidgetId = id,
+                                    provider = info.provider.flattenToString(),
+                                    colSpan = cols,
+                                    rowSpan = rows
+                                )
                                 drawerOpen = false
                             },
                             onClose = { drawerOpen = false },
