@@ -7,9 +7,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.docky.launcher.audio.rememberVisualizerState
 import com.docky.launcher.data.DockStore
 import com.docky.launcher.data.LauncherSettingsController
 import com.docky.launcher.data.WallpaperController
+import com.docky.launcher.data.WidgetStore
+import com.docky.launcher.data.WidgetType
 import com.docky.launcher.data.pickDockApps
 import com.docky.launcher.data.rememberInstalledApps
 import dev.chrisbanes.haze.rememberHazeState
@@ -27,6 +31,11 @@ fun LauncherRoot() {
     val dockStore = remember(context) {
         DockStore(context.applicationContext)
     }
+    val widgetStore = remember(context) {
+        WidgetStore(context.applicationContext)
+    }
+    val hasVisualizer = widgetStore.widgets.any { it.type == WidgetType.Visualizer }
+    val visualizerState = rememberVisualizerState(enabled = hasVisualizer)
     val apps = rememberInstalledApps(
         themedIcons = settings.themedIcons,
         wallpaper = wallpaperController.selectedItem()
@@ -51,12 +60,25 @@ fun LauncherRoot() {
             modifier = Modifier.fillMaxSize()
         )
 
+        HomeWidgetsLayer(
+            widgetStore = widgetStore,
+            visualizerState = visualizerState,
+            hazeState = hazeState,
+            wallpaper = wallpaperController.selectedItem(),
+            bottomClearance = (settings.dockHeight + 48f + settings.dockOffset.coerceAtLeast(0f)).dp,
+            blurRadius = settings.blurRadius,
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+        )
+
         Dock(
             hazeState = hazeState,
             dockApps = dockApps,
             allApps = apps,
             wallpaperController = wallpaperController,
             dockStore = dockStore,
+            widgetStore = widgetStore,
             settings = settings,
             modifier = Modifier
                 .fillMaxSize()

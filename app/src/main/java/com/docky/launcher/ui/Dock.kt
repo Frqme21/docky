@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -68,9 +71,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -84,13 +94,16 @@ import android.content.ComponentName
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.docky.launcher.data.AppInfo
 import com.docky.launcher.data.DockStore
 import com.docky.launcher.data.LauncherSettingsController
 import com.docky.launcher.data.WallpaperController
+import com.docky.launcher.data.WidgetStore
 import com.docky.launcher.data.launchApp
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
@@ -112,7 +125,49 @@ private sealed interface DockEntry {
 }
 
 /** Which panel the dock morphs into. */
-private enum class Panel { Drawer, Wallpapers, Settings }
+private enum class Panel { Drawer, Wallpapers, Settings, Widgets }
+
+/**
+ * Circular/pill iris reveal expanding radially from the top-resting dock pill
+ * until it covers the full screen.
+ */
+private class IrisRevealShape(
+    private val progress: Float,
+    private val originCenterYPx: Float,
+    private val originWidthPx: Float,
+    private val originHeightPx: Float,
+    private val originCornerRadiusPx: Float
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        if (progress >= 0.995f) {
+            return Outline.Rectangle(Rect(0f, 0f, size.width, size.height))
+        }
+        val cx = size.width / 2f
+        val cy = originCenterYPx
+        val fullRadius = hypot(cx, maxOf(cy, size.height - cy)) * 1.06f
+        val halfW = (originWidthPx / 2f) + (fullRadius - originWidthPx / 2f) * progress
+        val halfH = (originHeightPx / 2f) + (fullRadius - originHeightPx / 2f) * progress
+        val radiusProgress = (progress * 1.6f).coerceIn(0f, 1f)
+        val radius = originCornerRadiusPx + (fullRadius - originCornerRadiusPx) * radiusProgress
+        val clampedRadius = CornerRadius(minOf(radius, halfW), minOf(radius, halfH))
+        return Outline.Rounded(
+            RoundRect(
+                left = cx - halfW,
+                top = cy - halfH,
+                right = cx + halfW,
+                bottom = cy + halfH,
+                topLeftCornerRadius = clampedRadius,
+                topRightCornerRadius = clampedRadius,
+                bottomRightCornerRadius = clampedRadius,
+                bottomLeftCornerRadius = clampedRadius
+            )
+        )
+    }
+}
 
 private val DemoDockApps = listOf(
     DockEntry.Demo(
@@ -149,6 +204,7 @@ fun Dock(
     allApps: List<AppInfo>,
     wallpaperController: WallpaperController,
     dockStore: DockStore,
+    widgetStore: WidgetStore,
     settings: LauncherSettingsController,
     modifier: Modifier = Modifier
 ) {
@@ -183,11 +239,14 @@ fun Dock(
     // Staged morph animation. The app drawer (swipe up) uses the classic
     // "rise to the middle, then expand" motion. The side panels (swipe left =
     // wallpapers, swipe right = settings) do the swap: the icon dock slides out
-    // left, a fresh empty dock slides in from the right, pauses, then expands.
+    // left/right, a fresh empty dock slides in, pauses, then expands. Swiping
+    // down (widgets) drops the dock off the bottom, enters from the top, then
+    // expands via an iris reveal.
     val swap = remember { Animatable(0f) }      // 0 = icon dock, 1 = empty dock (side panels only)
+    val dropSwap = remember { Animatable(0f) }  // 0 = bottom dock, 1 = top empty pill (widgets only)
     val lift = remember { Animatable(0f) }      // rises from the dock slot to the middle (drawer only)
     val hExpand = remember { Animatable(0f) }   // horizontal expansion (unrounds corners)
-    val vExpand = remember { Animatable(0f) }   // vertical expansion to full screen
+    val vExpand = remember { Animatable(0f) }   // vertical / iris expansion to full screen
 
     // Speed multiplier from settings: spring stiffness scales with speed², so
     // 2x feels twice as quick, 0.5x twice as slow.
@@ -268,62 +327,96 @@ fun Dock(
     }
 
     LaunchedEffect(drawerOpen, panel) {
-        val sidePanel = panel != Panel.Drawer
+        val sidePanel = panel == Panel.Wallpapers || panel == Panel.Settings
+        val widgetsPanel = panel == Panel.Widgets
         if (drawerOpen) {
-            if (sidePanel) {
-                // Side panels: old dock exits left, fresh empty dock enters
-                // from the right, then a tiny beat once it has landed.
-                if (lift.value != 0f) lift.snapTo(0f)
-                swap.animateTo(
-                    targetValue = 1f,
-                    animationSpec = springAt(dampingRatio = 0.90f, stiffness = 420f)
-                )
-                delay(swapBeatMillis)
-            } else {
-                // App drawer: no side swap, just rise to the middle.
-                if (swap.value != 0f) swap.snapTo(0f)
-                lift.animateTo(
-                    targetValue = 1f,
-                    animationSpec = springAt(dampingRatio = 0.90f, stiffness = 900f)
-                )
-                delay(liftBeatMillis)
+            when {
+                widgetsPanel -> {
+                    if (swap.value != 0f) swap.snapTo(0f)
+                    if (lift.value != 0f) lift.snapTo(0f)
+                    if (hExpand.value != 0f) hExpand.snapTo(0f)
+                    dropSwap.animateTo(
+                        targetValue = 1f,
+                        animationSpec = springAt(dampingRatio = 0.90f, stiffness = 420f)
+                    )
+                    delay(swapBeatMillis)
+                    vExpand.animateTo(
+                        targetValue = 1f,
+                        animationSpec = springAt(dampingRatio = 0.88f, stiffness = 260f)
+                    )
+                }
+                sidePanel -> {
+                    // Side panels: old dock exits left/right, fresh empty dock
+                    // enters from the opposite side, then a tiny beat once landed.
+                    if (lift.value != 0f) lift.snapTo(0f)
+                    if (dropSwap.value != 0f) dropSwap.snapTo(0f)
+                    swap.animateTo(
+                        targetValue = 1f,
+                        animationSpec = springAt(dampingRatio = 0.90f, stiffness = 420f)
+                    )
+                    delay(swapBeatMillis)
+                    hExpand.animateTo(
+                        targetValue = 1f,
+                        animationSpec = springAt(dampingRatio = 0.86f, stiffness = 340f)
+                    )
+                    vExpand.animateTo(
+                        targetValue = 1f,
+                        animationSpec = springAt(dampingRatio = 0.86f, stiffness = 300f)
+                    )
+                }
+                else -> {
+                    // App drawer: no side swap, just rise to the middle.
+                    if (swap.value != 0f) swap.snapTo(0f)
+                    if (dropSwap.value != 0f) dropSwap.snapTo(0f)
+                    lift.animateTo(
+                        targetValue = 1f,
+                        animationSpec = springAt(dampingRatio = 0.90f, stiffness = 900f)
+                    )
+                    delay(liftBeatMillis)
+                    hExpand.animateTo(
+                        targetValue = 1f,
+                        animationSpec = springAt(dampingRatio = 0.86f, stiffness = 340f)
+                    )
+                    vExpand.animateTo(
+                        targetValue = 1f,
+                        animationSpec = springAt(dampingRatio = 0.86f, stiffness = 300f)
+                    )
+                }
             }
-            // Unround the corners and expand horizontally to the edges.
-            hExpand.animateTo(
-                targetValue = 1f,
-                animationSpec = springAt(dampingRatio = 0.86f, stiffness = 340f)
-            )
-            // Then expand vertically into the full-screen panel.
-            vExpand.animateTo(
-                targetValue = 1f,
-                animationSpec = springAt(dampingRatio = 0.86f, stiffness = 300f)
-            )
         } else {
-            // Reverse the morph back down into the dock, then swap the icons
-            // back in (empty dock slides out right, icon dock comes back in).
+            // Reverse the morph back into the dock pill.
             vExpand.animateTo(
                 targetValue = 0f,
-                animationSpec = springAt(dampingRatio = 0.92f, stiffness = 550f)
+                animationSpec = springAt(dampingRatio = 0.92f, stiffness = 520f)
             )
-            hExpand.animateTo(
-                targetValue = 0f,
-                animationSpec = springAt(dampingRatio = 0.92f, stiffness = 550f)
-            )
-            if (sidePanel) {
-                swap.animateTo(
+            if (widgetsPanel) {
+                if (hExpand.value != 0f) hExpand.snapTo(0f)
+                dropSwap.animateTo(
                     targetValue = 0f,
-                    animationSpec = springAt(dampingRatio = 0.95f, stiffness = 500f)
+                    animationSpec = springAt(dampingRatio = 0.95f, stiffness = 480f)
                 )
             } else {
-                lift.animateTo(
+                hExpand.animateTo(
                     targetValue = 0f,
-                    animationSpec = springAt(dampingRatio = 0.90f, stiffness = 550f)
+                    animationSpec = springAt(dampingRatio = 0.92f, stiffness = 550f)
                 )
+                if (sidePanel) {
+                    swap.animateTo(
+                        targetValue = 0f,
+                        animationSpec = springAt(dampingRatio = 0.95f, stiffness = 500f)
+                    )
+                } else {
+                    lift.animateTo(
+                        targetValue = 0f,
+                        animationSpec = springAt(dampingRatio = 0.90f, stiffness = 550f)
+                    )
+                }
             }
         }
     }
 
     val swapProgress = swap.value.coerceIn(0f, 1f)
+    val dropProgress = dropSwap.value.coerceIn(0f, 1f)
     val liftProgress = lift.value.coerceIn(0f, 1f)
     val hExpandProgress = hExpand.value.coerceIn(0f, 1f)
     val vExpandProgress = vExpand.value.coerceIn(0f, 1f)
@@ -347,35 +440,75 @@ fun Dock(
         }
     }
 
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
     BoxWithConstraints(
-        modifier = modifier,
+        modifier = modifier.clipToBounds(),
         contentAlignment = Alignment.TopCenter
     ) {
         val closedWidth = minOf(maxWidth * 0.94f, 520.dp)
         val closedHeight = settings.dockHeight.dp
         val tileSize = (closedHeight - 24.dp)
         val tileRadius = tileSize * (0.5f * settings.iconRoundness)
-        val panelWidth = closedWidth + (maxWidth - closedWidth) * hExpandProgress
-        val panelHeight = closedHeight + (maxHeight - closedHeight) * vExpandProgress
         // The dock can be nudged up or down from its normal resting spot.
         val closedCenterY = maxHeight - 24.dp - closedHeight / 2f - settings.dockOffset.dp
+        val topCenterY = statusBarTop + 20.dp + closedHeight / 2f
+        val isWidgetsPanel = panel == Panel.Widgets
+        val isWidgetsIris = isWidgetsPanel && vExpandProgress > 0.001f
+
+        val widgetCenterY = if (dropProgress < 0.5f) {
+            val t = dropProgress / 0.5f
+            closedCenterY + (maxHeight + closedHeight - closedCenterY) * t
+        } else {
+            val t = (dropProgress - 0.5f) / 0.5f
+            -closedHeight + (topCenterY + closedHeight) * t
+        }
+
+        val panelWidth = when {
+            isWidgetsIris -> maxWidth
+            isWidgetsPanel -> closedWidth
+            else -> closedWidth + (maxWidth - closedWidth) * hExpandProgress
+        }
+        val panelHeight = when {
+            isWidgetsIris -> maxHeight
+            isWidgetsPanel -> closedHeight
+            else -> closedHeight + (maxHeight - closedHeight) * vExpandProgress
+        }
         // The drawer first rises to the middle (lift) and then expands; the
-        // side panels expand straight to the middle.
+        // side panels expand straight to the middle; widgets drop & enter from top.
         val centerProgress = maxOf(liftProgress, vExpandProgress)
         val centerY = closedCenterY +
             (maxHeight / 2f - closedCenterY) * centerProgress
-        val panelTop = centerY - panelHeight / 2f
-        // Unround the corners as the panel expands.
+        val panelTop = when {
+            isWidgetsIris -> 0.dp
+            isWidgetsPanel -> widgetCenterY - closedHeight / 2f
+            else -> centerY - panelHeight / 2f
+        }
+        // Unround the corners as the panel expands (or use the iris shape for widgets).
         val cornerRadius =
             settings.dockRoundness.dp * (1f - maxOf(hExpandProgress, vExpandProgress))
-        val shape = RoundedCornerShape(cornerRadius)
+        val shape: Shape = if (isWidgetsIris) {
+            with(density) {
+                IrisRevealShape(
+                    progress = vExpandProgress,
+                    originCenterYPx = topCenterY.toPx(),
+                    originWidthPx = closedWidth.toPx(),
+                    originHeightPx = closedHeight.toPx(),
+                    originCornerRadiusPx = settings.dockRoundness.dp.toPx()
+                )
+            }
+        } else {
+            RoundedCornerShape(cornerRadius)
+        }
         // The side swap mirrors depending on the gesture: swiping left (wallpapers)
         // sends the icon dock off to the LEFT and brings the fresh empty dock in
         // from the RIGHT; swiping right (settings) does the opposite. At the
         // midpoint the dock is fully off-screen, which is where the content
         // swaps. Closing runs this backwards.
         val swapDirection = if (panel == Panel.Settings) 1f else -1f
-        val swapOffset = if (swapProgress < 0.5f) {
+        val swapOffset = if (isWidgetsPanel) {
+            0.dp
+        } else if (swapProgress < 0.5f) {
             maxWidth * swapDirection * (swapProgress / 0.5f)
         } else {
             maxWidth * (-swapDirection) * (1f - (swapProgress - 0.5f) / 0.5f)
@@ -480,6 +613,9 @@ fun Dock(
                                         } else if (dy < -56f) {
                                             // Swipe up opens the app drawer.
                                             pendingPanel = Panel.Drawer
+                                        } else if (dy > 48f) {
+                                            // Swipe down opens the widgets menu.
+                                            pendingPanel = Panel.Widgets
                                         }
                                     }
                                 }
@@ -492,7 +628,7 @@ fun Dock(
                 ) {
                     // Icons are shown only for the original dock; once the
                     // swapped-in dock arrives it is intentionally empty.
-                    if (swapProgress < 0.5f) {
+                    if (swapProgress < 0.5f && dropProgress < 0.5f) {
                         if (dockEntries.isEmpty()) {
                             Text(
                                 text = "Long-press to edit dock",
@@ -619,6 +755,16 @@ fun Dock(
                         Panel.Settings -> SettingsPanel(
                             settings = settings,
                             wallpaper = wallpaperController.selectedItem(),
+                            onClose = { drawerOpen = false },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Panel.Widgets -> WidgetsPanel(
+                            placedCount = widgetStore.widgets.size,
+                            wallpaper = wallpaperController.selectedItem(),
+                            onAddWidget = { type ->
+                                widgetStore.addWidget(type)
+                                drawerOpen = false
+                            },
                             onClose = { drawerOpen = false },
                             modifier = Modifier.weight(1f)
                         )

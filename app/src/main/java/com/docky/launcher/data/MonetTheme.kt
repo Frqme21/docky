@@ -12,6 +12,12 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+data class MonetPalette(
+    val containerRgb: Int,
+    val accentRgb: Int,
+    val onContainerRgb: Int
+)
+
 /**
  * Extracts a Matugen / Monet-style Material You icon palette (background,
  * foreground) directly from the active [WallpaperItem] using OKLCH tonal
@@ -25,6 +31,24 @@ fun themedIconColors(
 ): Pair<Int, Int> {
     val seedRgb = extractSeedColor(context, wallpaper)
     return monetIconPair(seedRgb, dark)
+}
+
+/**
+ * Extracts a Matugen / Monet palette suitable for widget cards and accents.
+ */
+fun monetWidgetPalette(
+    context: Context,
+    wallpaper: WallpaperItem?,
+    dark: Boolean
+): MonetPalette {
+    val seedRgb = extractSeedColor(context, wallpaper)
+    val (bg, fg) = monetIconPair(seedRgb, dark)
+    val (_, accent) = monetIconPair(seedRgb, dark = true)
+    return MonetPalette(
+        containerRgb = bg,
+        accentRgb = if (dark) accent else fg,
+        onContainerRgb = fg
+    )
 }
 
 private fun extractSeedColor(context: Context, wallpaper: WallpaperItem?): Int {
